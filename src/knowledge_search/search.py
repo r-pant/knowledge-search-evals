@@ -88,7 +88,7 @@ def merge(rankings: Sequence[tuple[Sequence[str], float]], limit: int) -> list[s
 
 class SearchEngine:
     def __init__(
-        self, pool: ConnectionPool, embedder: Embedder, keyword_weight: float = 0.8
+        self, pool: ConnectionPool, embedder: Embedder, keyword_weight: float = 0.0
     ) -> None:
         self._pool = pool
         self._embedder = embedder
