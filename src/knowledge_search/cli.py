@@ -150,21 +150,23 @@ def main() -> None:
         return
 
     embedder = MiniLM(models)
-    with connect(args.database) as connection:
+    with connect(args.database) as pool:
         if args.command == "index":
             documents = load_documents(dataset)
             if args.small:
                 documents = small_set(documents, load_questions(dataset))
-            build_index(connection, documents, embedder, show_progress)
+            with pool.connection() as connection:
+                build_index(connection, documents, embedder, show_progress)
             return
 
-        engine = SearchEngine(connection, embedder)
+        engine = SearchEngine(pool, embedder)
         if args.command == "search":
             for number, hit in enumerate(engine.search(args.query, args.groups), start=1):
                 print(f"{number}. [{hit.source}] {hit.title}\n   {hit.passage[:200]!r}\n")
             return
 
-        [(count,)] = connection.execute("SELECT count(*) FROM documents").fetchall()
+        with pool.connection() as connection:
+            [(count,)] = connection.execute("SELECT count(*) FROM documents").fetchall()
         if args.command == "ask":
             answer = Answerer(engine, model_from_environment()).answer(args.question, args.groups)
             print(answer.text)
