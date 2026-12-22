@@ -106,7 +106,7 @@ class SearchEngine:
         self,
         pool: ConnectionPool,
         embedder: Embedder,
-        keyword_weight: float = 0.8,
+        keyword_weight: float = 0.0,
         reranker: Reranker | None = None,
     ) -> None:
         self._pool = pool
