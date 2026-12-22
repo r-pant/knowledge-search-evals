@@ -55,6 +55,8 @@ SupportScorer = Callable[[Answer], float]
 
 def ragas_support(model_name: str) -> SupportScorer:
     """Score how much of an answer its sources support, with the Ragas faithfulness metric."""
+    # Ragas reports usage to its makers unless told not to.
+    os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
     from ragas.llms import llm_factory
     from ragas.metrics.collections import Faithfulness
 
