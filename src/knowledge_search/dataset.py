@@ -3,6 +3,7 @@
 import hashlib
 import json
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,8 @@ class Question:
     category: str
     text: str
     relevant_ids: frozenset[str]
+    reference: str = ""
+    facts: tuple[str, ...] = ()
 
     @property
     def split(self) -> str:
@@ -107,21 +110,28 @@ def load_documents(root: Path) -> list[Document]:
     return list(documents.values())
 
 
-def load_questions(root: Path) -> list[Question]:
-    """Return the questions whose every relevant document is in the chosen sources."""
-    questions = []
+def _read_questions(root: Path) -> Iterator[tuple[Question, set[str]]]:
     for line in (root / "questions.jsonl").read_text(encoding="utf-8").splitlines():
         raw = json.loads(line)
-        if raw["expected_doc_ids"] and set(raw["source_types"]) <= set(SOURCES):
-            questions.append(
-                Question(
-                    raw["question_id"],
-                    raw["question_type"],
-                    raw["question"],
-                    frozenset(raw["expected_doc_ids"]),
-                )
-            )
-    return questions
+        question = Question(
+            id=raw["question_id"],
+            category=raw["question_type"],
+            text=raw["question"],
+            relevant_ids=frozenset(raw["expected_doc_ids"]),
+            reference=raw["gold_answer"],
+            facts=tuple(raw["answer_facts"]),
+        )
+        yield question, set(raw["source_types"])
+
+
+def load_questions(root: Path) -> list[Question]:
+    """Return the questions whose every relevant document is in the chosen sources."""
+    return [q for q, sources in _read_questions(root) if q.relevant_ids and sources <= set(SOURCES)]
+
+
+def load_unanswerable(root: Path) -> list[Question]:
+    """Return the questions written so that no document answers them."""
+    return [q for q, _ in _read_questions(root) if q.category == "info_not_found"]
 
 
 def small_set(

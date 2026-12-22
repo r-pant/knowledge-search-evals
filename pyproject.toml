@@ -19,6 +19,14 @@ dependencies = [
 [project.scripts]
 knowledge-search = "knowledge_search.cli:main"
 
+[project.optional-dependencies]
+evaluation = [
+    "ragas>=0.4.4",
+]
+tracing = [
+    "langfuse>=5.0",
+]
+
 [dependency-groups]
 dev = ["pytest>=9.0", "ruff>=0.17"]
 
