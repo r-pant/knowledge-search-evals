@@ -4,7 +4,7 @@ Staff often have to search wikis, tickets and code history separately before the
 
 > An independent project built from scratch on public or synthetic data. It is not the system I built professionally.
 
-**Status: step 2 of 6.** Search by keyword, by meaning, and by both together is in place, limited to what each user may see. The evaluation gate and written answers are not built yet.
+**Status: step 3 of 6.** Search and its evaluation gate are in place. Written answers are not built yet.
 
 ## Search results
 
@@ -56,6 +56,15 @@ The database tests are skipped unless `TEST_DATABASE_URL` names a database they 
 docker compose exec database createdb -U postgres test
 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost/test uv run pytest
 ```
+
+## The search gate
+
+Every pull request indexes a fixed set of 2,000 documents and asks all 178 questions. The change is blocked if either check fails:
+
+- **Quality:** recall@10 falls more than 2 points below the score stored in `gate.json`.
+- **Access:** a user in any single group is shown even one document from another group.
+
+The 2,000 documents include every relevant one, so scores are higher than on the full set. They are only for comparing changes. If a change is meant to move the score, run `uv run knowledge-search gate --update` and commit the new `gate.json`, so the reviewer sees it.
 
 ## Data
 

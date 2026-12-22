@@ -16,6 +16,7 @@ from knowledge_search.dataset import (
 )
 from knowledge_search.embedding import MiniLM, download_model
 from knowledge_search.evaluate import LIMIT, Result, evaluate, summarize
+from knowledge_search.gate import check, measure, read_baseline, write_baseline
 from knowledge_search.index import build_index, connect
 from knowledge_search.search import SearchEngine
 
@@ -69,6 +70,9 @@ def main() -> None:
     search.add_argument("query")
     search.add_argument("--groups", nargs="+", choices=ACCESS_GROUPS, default=["staff"])
     commands.add_parser("evaluate", help="compare search methods on the test questions")
+    gate = commands.add_parser("gate", help="fail if search got worse or leaked a document")
+    gate.add_argument("--baseline", type=Path, default=Path("gate.json"))
+    gate.add_argument("--update", action="store_true", help="store the current score instead")
     args = parser.parse_args()
 
     dataset, models = args.data / "enterprise-rag-bench", args.data / "models"
@@ -94,8 +98,22 @@ def main() -> None:
             return
 
         [(count,)] = connection.execute("SELECT count(*) FROM documents").fetchall()
-        print(f"{count:,} documents indexed\n")
         questions = load_questions(dataset)
+        if args.command == "gate":
+            # The groups come from the source files, so a wrong group in the index is caught too.
+            expected = {document.id: document.access_group for document in load_documents(dataset)}
+            if args.update:
+                write_baseline(args.baseline, count, measure(engine, questions))
+                return
+            baseline = read_baseline(args.baseline, count)
+            verdict = check(engine, questions, expected, baseline)
+            print(verdict)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a") as file:
+                    print(verdict, file=file)
+            raise SystemExit(0 if verdict.passed else 1)
+
+        print(f"{count:,} documents indexed\n")
         methods = {}
         for name, method in {
             "Keyword": engine.by_keyword,
