@@ -1,0 +1,114 @@
+"""Search by keyword, by meaning, or both, within the groups a user belongs to."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import psycopg
+
+from knowledge_search.embedding import Embedder
+from knowledge_search.index import STEMS
+
+CANDIDATES = 50
+# BM25 settings: the usual defaults, also used by the baseline.
+K1 = 1.5
+B = 0.75
+# Dampens the advantage of the very first ranks when two result lists are merged.
+RANK_OFFSET = 60
+
+KEYWORD = f"""
+WITH query AS (
+    SELECT lexeme AS stem FROM unnest({STEMS.format("%(query)s")})
+), corpus AS (
+    SELECT count(*)::float AS documents, avg(length)::float AS average_length FROM documents
+), weights AS (
+    SELECT stem, ln(1 + (documents - count(*) + 0.5) / (count(*) + 0.5)) AS weight
+    FROM query JOIN terms USING (stem) CROSS JOIN corpus
+    GROUP BY stem, documents
+)
+SELECT document_id
+FROM terms
+JOIN weights USING (stem)
+JOIN documents ON documents.id = document_id
+CROSS JOIN corpus
+WHERE access_group = ANY(%(groups)s)
+GROUP BY document_id
+ORDER BY sum(
+    weight * occurrences
+    / (occurrences + {K1} * (1 - {B} + {B} * length / average_length))
+) DESC, document_id
+LIMIT %(limit)s
+"""
+
+# This compares the query with every permitted passage. An approximate index would be faster on
+# millions of passages, but could miss results, more so when a filter removes most of them.
+MEANING = """
+SELECT document_id
+FROM passages JOIN documents ON documents.id = document_id
+WHERE access_group = ANY(%(groups)s)
+GROUP BY document_id
+ORDER BY min(embedding <=> %(vector)s), document_id
+LIMIT %(limit)s
+"""
+
+BEST_PASSAGES = """
+SELECT DISTINCT ON (document_id) document_id, title, source, text
+FROM passages JOIN documents ON documents.id = document_id
+WHERE document_id = ANY(%(ids)s) AND access_group = ANY(%(groups)s)
+ORDER BY document_id, embedding <=> %(vector)s
+"""
+
+
+@dataclass(frozen=True)
+class Hit:
+    document_id: str
+    title: str
+    source: str
+    passage: str
+
+
+def merge(rankings: Sequence[tuple[Sequence[str], float]], limit: int) -> list[str]:
+    """Combine weighted rankings with reciprocal rank fusion.
+
+    Only positions are used, because keyword scores and vector distances are not comparable.
+    """
+    scores: dict[str, float] = {}
+    for ranking, weight in rankings:
+        for rank, id_ in enumerate(ranking, start=1):
+            scores[id_] = scores.get(id_, 0) + weight / (RANK_OFFSET + rank)
+    return sorted(scores, key=lambda id_: (-scores[id_], id_))[:limit]
+
+
+class SearchEngine:
+    def __init__(
+        self, connection: psycopg.Connection, embedder: Embedder, keyword_weight: float = 0.8
+    ) -> None:
+        self._connection = connection
+        self._embedder = embedder
+        self._keyword_weight = keyword_weight
+
+    def _ids(self, sql: str, **parameters: object) -> list[str]:
+        return [row[0] for row in self._connection.execute(sql, parameters)]
+
+    def by_keyword(self, query: str, groups: Sequence[str], limit: int = 10) -> list[str]:
+        return self._ids(KEYWORD, query=query, groups=list(groups), limit=limit)
+
+    def by_meaning(self, query: str, groups: Sequence[str], limit: int = 10) -> list[str]:
+        vector = self._embedder.embed([query])[0]
+        return self._ids(MEANING, vector=vector, groups=list(groups), limit=limit)
+
+    def combined(self, query: str, groups: Sequence[str], limit: int = 10) -> list[str]:
+        rankings = [
+            (self.by_keyword(query, groups, CANDIDATES), self._keyword_weight),
+            (self.by_meaning(query, groups, CANDIDATES), 1 - self._keyword_weight),
+        ]
+        return merge(rankings, limit)
+
+    def search(self, query: str, groups: Sequence[str], limit: int = 10) -> list[Hit]:
+        """Return the best documents, each with the passage closest to the query."""
+        ids = self.combined(query, groups, limit)
+        vector = self._embedder.embed([query])[0]
+        rows = self._connection.execute(
+            BEST_PASSAGES, {"ids": ids, "vector": vector, "groups": list(groups)}
+        )
+        hits = {row[0]: Hit(*row) for row in rows}
+        return [hits[id_] for id_ in ids]

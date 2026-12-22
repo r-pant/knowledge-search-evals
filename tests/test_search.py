@@ -1,47 +1,39 @@
 import pytest
 
-from knowledge_search.dataset import Document, Question
-from knowledge_search.evaluate import evaluate, score, summarize
-from knowledge_search.keyword import KeywordSearch
-
-DOCUMENTS = [
-    Document("restart", "confluence", "Restart guide", "Drain the node before restarting it."),
-    Document("limits", "github", "Upload limits", "Files may be at most 10 MiB."),
-    Document("outage", "jira", "INT-42 login outage", "The login service timed out."),
-]
+from knowledge_search.dataset import ACCESS_GROUPS
+from knowledge_search.search import SearchEngine, merge
 
 
-def question(*relevant):
-    return Question("q1", "basic", "How do I restart a node?", frozenset(relevant))
+@pytest.fixture
+def engine(connection, embedder):
+    return SearchEngine(connection, embedder)
 
 
-def test_search_matches_word_forms_and_ticket_numbers():
-    search = KeywordSearch(DOCUMENTS).search
-    assert search("restarted nodes")[0] == "restart"
-    assert search("INT-42")[0] == "outage"
+def test_keyword_search_matches_word_forms_and_identifiers(engine):
+    assert engine.by_keyword("restarted nodes", ACCESS_GROUPS)[0] == "restart"
+    assert engine.by_keyword("INT-42", ACCESS_GROUPS)[0] == "outage"
+    assert engine.by_keyword("max_size", ACCESS_GROUPS) == ["limits"]
 
 
-def test_search_returns_nothing_without_a_shared_word():
-    assert KeywordSearch(DOCUMENTS).search("zebra") == []
+def test_keyword_search_handles_no_match_and_odd_input(engine):
+    for query in ("zebra", "", "'); DROP TABLE documents; --"):
+        assert engine.by_keyword(query, ACCESS_GROUPS) == []
 
 
-def test_recall_counts_each_relevant_document():
-    result = score(question("a", "b"), ["x", "a", "y"])
-    assert result.recall == 0.5
-    assert result.reciprocal_rank == 0.5
+@pytest.mark.parametrize("method", ["by_keyword", "by_meaning", "combined"])
+def test_results_stay_within_the_users_groups(engine, method):
+    find = getattr(engine, method)
+    assert "breach" in find("login", ACCESS_GROUPS)
+    assert "breach" not in find("login", ["staff", "engineering", "support"])
+    assert find("login", []) == []
 
 
-def test_documents_after_the_tenth_do_not_count():
-    result = score(question("late"), [str(i) for i in range(10)] + ["late"])
-    assert (result.recall, result.reciprocal_rank) == (0, 0)
+def test_hits_carry_a_passage_and_respect_groups(engine):
+    hits = engine.search("login", ["support"])
+    assert [hit.document_id for hit in hits] == ["outage"]
+    assert "Login timed out." in hits[0].passage
 
 
-def test_evaluation_runs_search_for_each_question():
-    results = evaluate([question("restart")], KeywordSearch(DOCUMENTS).search)
-    summary = summarize(results)
-    assert (summary.questions, summary.recall, summary.reciprocal_rank) == (1, 1, 1)
-
-
-def test_empty_results_are_an_error():
-    with pytest.raises(ValueError):
-        summarize([])
+def test_merge_rewards_agreement_and_follows_weights():
+    assert merge([(["a", "b"], 0.5), (["c", "b"], 0.5)], limit=1) == ["b"]
+    assert merge([(["a"], 0.9), (["b"], 0.1)], limit=2) == ["a", "b"]
