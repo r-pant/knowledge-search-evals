@@ -4,7 +4,7 @@ Staff often have to search wikis, tickets and code history separately before the
 
 > An independent project built from scratch on public or synthetic data. It is not the system I built professionally.
 
-**Status: step 4 of 6.** Search, its evaluation gate and written answers are in place. The written answers have not been measured yet.
+**Status:** search is measured, with results below. Written answers work with any OpenAI-compatible model, but have no published scores yet.
 
 ## Search results
 
@@ -81,6 +81,15 @@ If the second search is not enough, or any claim fails the check, the service de
 export CHAT_MODEL=...  OPENAI_API_KEY=...   # any OpenAI-compatible service; set OPENAI_BASE_URL for others
 uv run knowledge-search ask "What is the default multipart upload limit?" --groups staff engineering
 ```
+
+### Measure the answers
+
+Install the extra packages with `uv sync --extra evaluation`, then run `uv run knowledge-search evaluate-answers`. A model compares each answer with the benchmark's reference facts. [Ragas](https://docs.ragas.io) scores how well the sources support it. Twenty questions with no answer in the data test whether the service declines.
+
+- **Cost:** add `--sample 20` to try it on fewer questions. Results are saved as it goes, so a stopped run continues without paying twice. After changing the code or the model, use a new `--results` file.
+- **Checking the judge:** `uv run knowledge-search review sheet.csv` writes a sheet of facts for a person to mark. Run it again once the sheet is filled in, and it prints how often the judge agrees.
+- **Release gate:** once `release.json` holds the minimum scores, the command fails when any score is lower. The "Release check" workflow runs it on GitHub.
+- **Tracing:** install the `tracing` extra and set the [Langfuse](https://langfuse.com) keys to record each step. Without them, nothing is sent.
 
 ## Data
 

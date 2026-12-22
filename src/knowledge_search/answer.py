@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from knowledge_search.model import ChatModel
 from knowledge_search.search import Hit, SearchEngine
+from knowledge_search.tracing import trace
 
 MAX_SEARCHES = 2
 SOURCES = 6
@@ -93,6 +94,12 @@ class Answerer:
         self._graph = graph.compile()
 
     def answer(self, question: str, groups: Sequence[str]) -> Answer:
+        with trace("answer question", question) as output:
+            answer = self._run(question, groups)
+            output.update(text=answer.text, declined=answer.declined)
+        return answer
+
+    def _run(self, question: str, groups: Sequence[str]) -> Answer:
         state = self._graph.invoke(
             {"question": question, "query": question, "groups": groups, "searches": 0}
         )
