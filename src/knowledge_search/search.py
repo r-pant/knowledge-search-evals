@@ -12,6 +12,7 @@ CANDIDATES = 50
 # BM25 settings: the usual defaults, also used by the baseline.
 K1 = 1.5
 B = 0.75
+PASSAGES_PER_DOCUMENT = 3
 # Dampens the advantage of the very first ranks when two result lists are merged.
 RANK_OFFSET = 60
 
@@ -51,10 +52,16 @@ LIMIT %(limit)s
 """
 
 BEST_PASSAGES = """
-SELECT DISTINCT ON (document_id) document_id, title, source, text
-FROM passages JOIN documents ON documents.id = document_id
-WHERE document_id = ANY(%(ids)s) AND access_group = ANY(%(groups)s)
-ORDER BY document_id, embedding <=> %(vector)s
+SELECT document_id, title, source, string_agg(text, E'\\n[...]\\n' ORDER BY id)
+FROM (
+    SELECT id, document_id, title, source, text,
+        row_number() OVER (PARTITION BY document_id ORDER BY embedding <=> %(vector)s) AS place
+    FROM passages JOIN (SELECT id AS document_id, title, source, access_group FROM documents) d
+        USING (document_id)
+    WHERE document_id = ANY(%(ids)s) AND access_group = ANY(%(groups)s)
+) ranked
+WHERE place <= %(per_document)s
+GROUP BY document_id, title, source
 """
 
 
@@ -63,6 +70,7 @@ class Hit:
     document_id: str
     title: str
     source: str
+    # The parts of the document closest to the query, in reading order.
     passage: str
 
 
@@ -104,11 +112,17 @@ class SearchEngine:
         return merge(rankings, limit)
 
     def search(self, query: str, groups: Sequence[str], limit: int = 10) -> list[Hit]:
-        """Return the best documents, each with the passage closest to the query."""
+        """Return the best documents, each with its passages closest to the query."""
         ids = self.combined(query, groups, limit)
         vector = self._embedder.embed([query])[0]
         rows = self._connection.execute(
-            BEST_PASSAGES, {"ids": ids, "vector": vector, "groups": list(groups)}
+            BEST_PASSAGES,
+            {
+                "ids": ids,
+                "vector": vector,
+                "groups": list(groups),
+                "per_document": PASSAGES_PER_DOCUMENT,
+            },
         )
         hits = {row[0]: Hit(*row) for row in rows}
         return [hits[id_] for id_ in ids]
