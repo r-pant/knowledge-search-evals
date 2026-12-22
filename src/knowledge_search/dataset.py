@@ -10,6 +10,7 @@ REPOSITORY = "https://github.com/onyx-dot-app/EnterpriseRAG-Bench"
 # Pinned so that scores stay comparable between runs.
 REVISION = "d36685e273713975ee20299bbf1ab64165575b3c"
 SOURCES = ("confluence", "github", "jira")
+ACCESS_GROUPS = ("staff", "engineering", "support", "restricted")
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class Document:
     source: str
     title: str
     text: str
+    access_group: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,21 @@ def download(target: Path) -> None:
     git("checkout", "--quiet", "--detach", REVISION)
 
 
+def access_group(raw: dict, source: str) -> str:
+    """Decide who may see a document.
+
+    Only Confluence pages carry a confidentiality label. The other rules are made up for this
+    project, to give search realistic boundaries to respect.
+    """
+    if str(raw.get("confidentiality", "")).startswith("restricted"):
+        return "restricted"
+    if source == "github":
+        return "engineering"
+    if source == "jira" and raw["project"] == "customer-support":
+        return "support"
+    return "staff"
+
+
 def parse_document(raw: dict, source: str) -> Document:
     """Keep the title and declared content fields only.
 
@@ -62,7 +79,9 @@ def parse_document(raw: dict, source: str) -> Document:
     for field in raw["content_field_names"]:
         value = raw[field]
         parts.append("\n".join(map(str, value)) if isinstance(value, list) else str(value))
-    return Document(raw["dataset_doc_uuid"], source, title, "\n".join(parts))
+    # PostgreSQL cannot store the NUL characters that a few logs quoted in tickets contain.
+    text = "\n".join(parts).replace("\0", "")
+    return Document(raw["dataset_doc_uuid"], source, title, text, access_group(raw, source))
 
 
 def load_documents(root: Path) -> list[Document]:
@@ -77,7 +96,9 @@ def load_documents(root: Path) -> list[Document]:
             document = parse_document(json.loads(path.read_text(encoding="utf-8")), source)
             if earlier := documents.get(document.id):
                 text = f"{earlier.text}\n\n{document.title}\n{document.text}"
-                document = Document(earlier.id, earlier.source, earlier.title, text)
+                same = earlier.access_group == document.access_group
+                group = earlier.access_group if same else "restricted"
+                document = Document(earlier.id, earlier.source, earlier.title, text, group)
             documents[document.id] = document
     if not documents:
         raise FileNotFoundError(
@@ -101,3 +122,17 @@ def load_questions(root: Path) -> list[Question]:
                 )
             )
     return questions
+
+
+def small_set(
+    documents: list[Document], questions: list[Question], size: int = 2_000
+) -> list[Document]:
+    """Pick every relevant document plus a fixed sample of the rest, for quick checks.
+
+    Search is easier here than on all documents, so compare scores only within the same set.
+    """
+    relevant = {id_ for question in questions for id_ in question.relevant_ids}
+    others = [document for document in documents if document.id not in relevant]
+    others.sort(key=lambda document: hashlib.sha256(document.id.encode()).digest())
+    sample = {document.id for document in others[: max(size - len(relevant), 0)]}
+    return [document for document in documents if document.id in relevant | sample]

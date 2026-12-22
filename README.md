@@ -4,39 +4,58 @@ Staff often have to search wikis, tickets and code history separately before the
 
 > An independent project built from scratch on public or synthetic data. It is not the system I built professionally.
 
-**Status: step 1 of 6.** The data, the test questions and a keyword-search baseline are in place. Vector search, written answers and the evaluation gate are not built yet.
+**Status: step 2 of 6.** Search by keyword, by meaning, and by both together is in place, limited to what each user may see. The evaluation gate and written answers are not built yet.
 
-## Baseline result
+## Search results
 
-Keyword search (BM25) finds 77.0% of the relevant documents in its top 10 results. It is weakest on questions that avoid the document's own words (semantic), and on questions that need every relevant document (completeness).
+Combining both methods finds 81.5% of the relevant documents in the top 10 results, against 77.2% for keyword search and 64.0% for search by meaning. Compared with keyword search, it does better on 11 of the 178 questions and worse on 3. The average gain is 4.3 points, with a 95% interval of 1.5 to 7.5 points.
 
-| Group | Questions | Recall@10 | 95% interval | MRR@10 |
+It is still weakest on questions that avoid the document's own words (semantic), and on questions that need every relevant document (completeness), where keyword search does slightly better.
+
+| Recall@10 | Questions | Keyword | Meaning | Combined |
 | --- | ---: | ---: | ---: | ---: |
-| **All questions** | 178 | 77.0% | 70.9% to 82.6% | 0.698 |
-| Tuning half | 94 | 82.0% | 74.6% to 88.9% | 0.750 |
-| Held-out half | 84 | 71.3% | 61.9% to 80.2% | 0.639 |
-| Category: basic | 62 | 85.5% | 75.8% to 93.5% | 0.729 |
-| Category: semantic | 52 | 57.7% | 44.2% to 71.2% | 0.432 |
-| Category: constrained | 24 | 91.7% | 83.3% to 97.9% | 0.924 |
-| Category: project related | 13 | 87.2% | 77.6% to 95.5% | 0.846 |
-| Category: completeness | 12 | 47.2% | 29.2% to 65.6% | 0.699 |
-| Category: intra document reasoning | 6 | 100.0% | 100.0% to 100.0% | 1.000 |
-| Category: miscellaneous | 6 | 100.0% | 100.0% to 100.0% | 1.000 |
-| Category: conflicting info | 3 | 100.0% | 100.0% to 100.0% | 1.000 |
+| **All questions** | 178 | 77.2% | 64.0% | 81.5% |
+| Tuning half | 94 | 81.9% | 65.5% | 85.9% |
+| Held-out half | 84 | 71.9% | 62.4% | 76.4% |
+| Category: basic | 62 | 82.3% | 71.0% | 90.3% |
+| Category: semantic | 52 | 61.5% | 34.6% | 65.4% |
+| Category: constrained | 24 | 91.7% | 95.8% | 93.8% |
+| Category: project related | 13 | 84.6% | 75.6% | 88.5% |
+| Category: completeness | 12 | 52.8% | 34.7% | 50.0% |
+| Category: intra document reasoning | 6 | 100.0% | 100.0% | 100.0% |
+| Category: miscellaneous | 6 | 100.0% | 100.0% | 100.0% |
+| Category: conflicting info | 3 | 100.0% | 100.0% | 100.0% |
+| 95% interval, all questions | | 71.2% to 82.7% | 57.3% to 70.7% | 75.9% to 86.5% |
+| MRR@10, all questions | | 0.699 | 0.539 | 0.714 |
 
 - **Recall@10** is the share of a question's relevant documents found in the first 10 results, averaged over questions.
 - **MRR@10** is higher when the first relevant document appears nearer the top. The maximum is 1.
+- The balance between keyword and meaning was chosen on the tuning half only, so the held-out half is the fairer test.
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/) and Git 2.35 or newer. No API key is needed.
+You need [uv](https://docs.astral.sh/uv/), Git 2.35 or newer, and Docker. Search needs no API key.
 
 ```bash
-uv run knowledge-search download   # about 350 MB on disk
-uv run knowledge-search evaluate   # prints the table above
+docker compose up --detach --wait           # starts PostgreSQL
+uv run knowledge-search download            # about 450 MB on disk
+uv run knowledge-search index --small       # 2,000 documents, a few minutes
+uv run knowledge-search search "multipart upload limit" --groups staff engineering
 ```
 
-Run the tests with `uv run pytest`.
+To reproduce the results table, index all the documents. That takes about an hour on 4 CPU cores, and continues where it left off if interrupted.
+
+```bash
+uv run knowledge-search index
+uv run knowledge-search evaluate
+```
+
+The database tests are skipped unless `TEST_DATABASE_URL` names a database they may empty:
+
+```bash
+docker compose exec database createdb -U postgres test
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost/test uv run pytest
+```
 
 ## Data
 
@@ -44,11 +63,16 @@ The data comes from [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/Enterp
 
 The download is pinned to one revision. The data is not copied here, because its authors ask that it stay out of AI training data.
 
+**Access groups are partly made up.** Confluence pages labelled as restricted in the data go to `restricted`. The other rules are this project's own: GitHub goes to `engineering`, customer-support tickets go to `support`, and the rest go to `staff`.
+
 ## Decisions
 
 - **Keep only questions the chosen sources can answer.** Of the 500 questions, 178 have all their relevant documents in these three sources.
-- **Use a strong baseline.** The benchmark's authors found that [BM25 beat vector search](https://arxiv.org/abs/2605.05253) on the full data, so a weak keyword search would flatter later work.
+- **Use a strong baseline.** The benchmark's authors found that [BM25 beat vector search](https://arxiv.org/abs/2605.05253) on the full data, so a weak keyword search would flatter later work. PostgreSQL's own ranking is not BM25, so this project computes BM25 in SQL.
 - **Hold back half of the questions.** Settings are tuned on one fixed half and checked on the other. The halves differ by chance, so compare methods within a half, not across halves.
+- **Filter access inside the search query.** Text a user may not see never leaves the database, and never reaches a model.
+- **Compare every vector.** An approximate index would be faster with millions of passages, but can miss results when an access filter removes most of them.
+- **Merge by rank.** Keyword scores and vector distances are not on the same scale, so only positions in each list are used.
 - **Index only what a reader would see.** The files also carry generator metadata, such as a flag for noise documents, which a real system would not have.
 
 ## Limits
@@ -56,6 +80,8 @@ The download is pinned to one revision. The data is not copied here, because its
 - The documents are generated, so real company data may behave differently.
 - Scores here cannot be compared with the benchmark's published results, which cover all nine sources and all 500 questions.
 - Several categories have very few questions. Their 100% scores say little.
+- A combined search over all documents takes about 0.9 seconds on 4 CPU cores, mostly spent comparing vectors.
+- BM25 counts words over the whole collection, so a word's weight is influenced by documents a user cannot see. The documents themselves are never shown.
 
 ## Licence
 

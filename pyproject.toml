@@ -6,9 +6,11 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
-    "bm25s>=0.3.17",
     "numpy>=2.0",
-    "pystemmer>=3.0",
+    "onnxruntime>=1.20",
+    "pgvector>=0.4",
+    "psycopg[binary]>=3.3",
+    "tokenizers>=1.0",
 ]
 
 [project.scripts]
