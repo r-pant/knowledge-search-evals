@@ -2,7 +2,14 @@ import json
 
 import pytest
 
-from knowledge_search.dataset import load_documents, load_questions, parse_document
+from knowledge_search.dataset import (
+    Document,
+    Question,
+    load_documents,
+    load_questions,
+    parse_document,
+    small_set,
+)
 
 
 def raw_document(id_, **fields):
@@ -29,6 +36,7 @@ def test_only_declared_content_is_kept():
         comments=["First.", "Second."],
         dataset_noise_document=True,
         original_location="secret/path",
+        project="customer-support",
     )
     document = parse_document(raw, "jira")
     assert document.title == "Restart guide"
@@ -36,11 +44,29 @@ def test_only_declared_content_is_kept():
 
 
 def test_files_sharing_an_id_are_joined(tmp_path):
-    write(tmp_path, "jira", "a.json", raw_document("d1"))
-    write(tmp_path, "jira", "b.json", raw_document("d1", title="Second", body="Other text."))
+    write(tmp_path, "confluence", "a.json", raw_document("d1"))
+    support = raw_document("d1", title="Second", body="Other text.", project="customer-support")
+    write(tmp_path, "jira", "b.json", support)
     [document] = load_documents(tmp_path)
     assert "Drain the node first." in document.text
     assert "Second\nOther text." in document.text
+    assert document.access_group == "restricted", "the files belong to different groups"
+
+
+def test_restricted_label_wins_over_the_source():
+    raw = raw_document("d1", confidentiality="restricted (security)")
+    assert parse_document(raw, "confluence").access_group == "restricted"
+    assert parse_document(raw_document("d1"), "confluence").access_group == "staff"
+    assert parse_document(raw_document("d1"), "github").access_group == "engineering"
+
+
+def test_small_set_keeps_relevant_documents_and_is_stable():
+    documents = [Document(str(i), "jira", "", "", "staff") for i in range(50)]
+    questions = [Question("q", "basic", "", frozenset({"7", "33"}))]
+    chosen = small_set(documents, questions, size=10)
+    assert len(chosen) == 10
+    assert {"7", "33"} <= {document.id for document in chosen}
+    assert chosen == small_set(documents[::-1], questions, size=10)[::-1]
 
 
 def test_missing_data_explains_what_to_do(tmp_path):
@@ -67,3 +93,8 @@ def test_questions_needing_other_sources_or_without_answers_are_left_out(tmp_pat
     [kept] = load_questions(tmp_path)
     assert kept.id == "kept"
     assert kept.relevant_ids == {"d1", "d2"}
+
+
+def test_nul_characters_are_removed():
+    document = parse_document(raw_document("d1", body="ack\0 lost"), "confluence")
+    assert document.text == "ack lost"
