@@ -4,7 +4,7 @@ Staff often have to search wikis, tickets and code history separately before the
 
 > An independent project built from scratch on public or synthetic data. It is not the system I built professionally.
 
-**Status: step 3 of 6.** Search and its evaluation gate are in place. Written answers are not built yet.
+**Status: step 4 of 6.** Search, its evaluation gate and written answers are in place. The written answers have not been measured yet.
 
 ## Search results
 
@@ -66,6 +66,22 @@ Every pull request indexes a fixed set of 2,000 documents and asks all 178 quest
 
 The 2,000 documents include every relevant one, so scores are higher than on the full set. They are only for comparing changes. If a change is meant to move the score, run `uv run knowledge-search gate --update` and commit the new `gate.json`, so the reviewer sees it.
 
+## Written answers
+
+A question goes through four steps, built as a LangGraph graph:
+
+1. **Search** for documents the user may see.
+2. **Judge** whether they are enough to answer. If not, search once more in other words.
+3. **Write** the answer as short claims, each naming its sources.
+4. **Check** that the sources state every claim.
+
+If the second search is not enough, or any claim fails the check, the service declines instead of guessing.
+
+```bash
+export CHAT_MODEL=...  OPENAI_API_KEY=...   # any OpenAI-compatible service; set OPENAI_BASE_URL for others
+uv run knowledge-search ask "What is the default multipart upload limit?" --groups staff engineering
+```
+
 ## Data
 
 The data comes from [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench), an MIT-licensed set of generated documents from a fictional company. This project uses its Confluence, GitHub and Jira files: 19,361 files that hold 19,359 distinct documents.
@@ -91,6 +107,7 @@ The download is pinned to one revision. The data is not copied here, because its
 - Several categories have very few questions. Their 100% scores say little.
 - A combined search over all documents takes about 0.9 seconds on 4 CPU cores, mostly spent comparing vectors.
 - BM25 counts words over the whole collection, so a word's weight is influenced by documents a user cannot see. The documents themselves are never shown.
+- The written answers have no published scores yet. That needs a model key and a full run.
 
 ## Licence
 
