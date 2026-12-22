@@ -6,6 +6,7 @@ from importlib.resources import files
 
 import psycopg
 from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
 
 from knowledge_search.dataset import Document
 from knowledge_search.embedding import MODEL, Embedder
@@ -19,11 +20,18 @@ DOCUMENTS_PER_COMMIT = 100
 STEMS = "to_tsvector('english', regexp_replace({}, '[^[:alnum:]]+', ' ', 'g'))"
 
 
-def connect(url: str) -> psycopg.Connection:
-    connection = psycopg.connect(url, autocommit=True)
-    connection.execute(files("knowledge_search").joinpath("schema.sql").read_text())
-    register_vector(connection)
-    return connection
+def connect(url: str) -> ConnectionPool:
+    """Open a pool of connections, creating the tables if they are missing."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute(files("knowledge_search").joinpath("schema.sql").read_text())
+    return ConnectionPool(
+        url,
+        min_size=1,
+        max_size=10,
+        open=True,
+        configure=register_vector,
+        kwargs={"autocommit": True},
+    )
 
 
 def split(document: Document) -> list[str]:

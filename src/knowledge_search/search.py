@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import psycopg
+from psycopg_pool import ConnectionPool
 
 from knowledge_search.embedding import Embedder
 from knowledge_search.index import STEMS
@@ -88,14 +88,15 @@ def merge(rankings: Sequence[tuple[Sequence[str], float]], limit: int) -> list[s
 
 class SearchEngine:
     def __init__(
-        self, connection: psycopg.Connection, embedder: Embedder, keyword_weight: float = 0.8
+        self, pool: ConnectionPool, embedder: Embedder, keyword_weight: float = 0.8
     ) -> None:
-        self._connection = connection
+        self._pool = pool
         self._embedder = embedder
         self._keyword_weight = keyword_weight
 
     def _ids(self, sql: str, **parameters: object) -> list[str]:
-        return [row[0] for row in self._connection.execute(sql, parameters)]
+        with self._pool.connection() as connection:
+            return [row[0] for row in connection.execute(sql, parameters)]
 
     def by_keyword(self, query: str, groups: Sequence[str], limit: int = 10) -> list[str]:
         return self._ids(KEYWORD, query=query, groups=list(groups), limit=limit)
@@ -115,14 +116,12 @@ class SearchEngine:
         """Return the best documents, each with its passages closest to the query."""
         ids = self.combined(query, groups, limit)
         vector = self._embedder.embed([query])[0]
-        rows = self._connection.execute(
-            BEST_PASSAGES,
-            {
-                "ids": ids,
-                "vector": vector,
-                "groups": list(groups),
-                "per_document": PASSAGES_PER_DOCUMENT,
-            },
-        )
-        hits = {row[0]: Hit(*row) for row in rows}
+        parameters = {
+            "ids": ids,
+            "vector": vector,
+            "groups": list(groups),
+            "per_document": PASSAGES_PER_DOCUMENT,
+        }
+        with self._pool.connection() as connection:
+            hits = {row[0]: Hit(*row) for row in connection.execute(BEST_PASSAGES, parameters)}
         return [hits[id_] for id_ in ids]

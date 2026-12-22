@@ -58,3 +58,10 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: docker compose exec -T database pg_dump -U postgres -Fc knowledge > index.dump
       - run: uv run knowledge-search gate
+      # The database is already filled, so this checks the image and the start-up quickly.
+      - name: Start the whole service with one command and search
+        run: |
+          docker compose up --detach --wait
+          curl --fail --silent --show-error http://localhost:8000/search \
+            -H "Authorization: Bearer demo-engineer" -H "Content-Type: application/json" \
+            -d '{"query": "multipart upload limit", "limit": 3}' | grep document_id
