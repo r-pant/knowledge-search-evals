@@ -88,3 +88,15 @@ def test_tokens_with_unknown_groups_are_rejected():
     with pytest.raises(ValueError, match="admins"):
         read_tokens('{"t": ["admins"]}')
     assert groups_for("Bearer t", read_tokens('{"t": ["staff"]}')) == ["staff"]
+
+
+def test_an_unreachable_reranker_is_reported():
+    class BrokenEngine:
+        def search(self, query, groups, limit):
+            raise httpx.ConnectError("internal address")
+
+    response = client(BrokenEngine()).post(
+        "/search", json={"query": "login"}, headers=bearer("all-token")
+    )
+    assert response.status_code == 502
+    assert "internal address" not in response.text

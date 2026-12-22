@@ -7,6 +7,7 @@ from psycopg_pool import ConnectionPool
 
 from knowledge_search.embedding import Embedder
 from knowledge_search.index import STEMS
+from knowledge_search.rerank import Reranker
 
 CANDIDATES = 50
 # BM25 settings: the usual defaults, also used by the baseline.
@@ -15,6 +16,9 @@ B = 0.75
 PASSAGES_PER_DOCUMENT = 3
 # Dampens the advantage of the very first ranks when two result lists are merged.
 RANK_OFFSET = 60
+# Reranking settings, chosen on the tuning half. Going deeper than 20 documents did not help.
+RERANKED = 20
+RERANKER_WEIGHT = 0.5
 
 KEYWORD = f"""
 WITH query AS (
@@ -64,6 +68,17 @@ WHERE place <= %(per_document)s
 GROUP BY document_id, title, source
 """
 
+CLOSEST_PASSAGES = """
+SELECT document_id, text
+FROM (
+    SELECT document_id, text,
+        row_number() OVER (PARTITION BY document_id ORDER BY embedding <=> %(vector)s) AS place
+    FROM passages JOIN documents ON documents.id = document_id
+    WHERE document_id = ANY(%(ids)s) AND access_group = ANY(%(groups)s)
+) ranked
+WHERE place <= %(per_document)s
+"""
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -88,11 +103,16 @@ def merge(rankings: Sequence[tuple[Sequence[str], float]], limit: int) -> list[s
 
 class SearchEngine:
     def __init__(
-        self, pool: ConnectionPool, embedder: Embedder, keyword_weight: float = 0.8
+        self,
+        pool: ConnectionPool,
+        embedder: Embedder,
+        keyword_weight: float = 0.8,
+        reranker: Reranker | None = None,
     ) -> None:
         self._pool = pool
         self._embedder = embedder
         self._keyword_weight = keyword_weight
+        self._reranker = reranker
 
     def _ids(self, sql: str, **parameters: object) -> list[str]:
         with self._pool.connection() as connection:
@@ -112,9 +132,32 @@ class SearchEngine:
         ]
         return merge(rankings, limit)
 
+    def reranked(self, query: str, groups: Sequence[str], limit: int = 10) -> list[str]:
+        """Reorder the best combined results. Without a reranker, return them as they are."""
+        ids = self.combined(query, groups, max(limit, RERANKED))
+        if self._reranker is None or not ids:
+            return ids[:limit]
+        first, rest = ids[:RERANKED], ids[RERANKED:]
+        parameters = {
+            "ids": first,
+            "vector": self._embedder.embed([query])[0],
+            "groups": list(groups),
+            "per_document": PASSAGES_PER_DOCUMENT,
+        }
+        with self._pool.connection() as connection:
+            passages = connection.execute(CLOSEST_PASSAGES, parameters).fetchall()
+        best: dict[str, float] = {}
+        scores = self._reranker.score(query, [text for _, text in passages])
+        for (id_, _), score in zip(passages, scores, strict=True):
+            best[id_] = max(score, best.get(id_, score))
+        by_score = sorted(first, key=lambda id_: -best[id_])
+        # The earlier order still counts, which worked better than trusting the reranker alone.
+        rankings = [(by_score, RERANKER_WEIGHT), (first, 1 - RERANKER_WEIGHT)]
+        return [*merge(rankings, RERANKED), *rest][:limit]
+
     def search(self, query: str, groups: Sequence[str], limit: int = 10) -> list[Hit]:
         """Return the best documents, each with its passages closest to the query."""
-        ids = self.combined(query, groups, limit)
+        ids = self.reranked(query, groups, limit)
         vector = self._embedder.embed([query])[0]
         parameters = {
             "ids": ids,

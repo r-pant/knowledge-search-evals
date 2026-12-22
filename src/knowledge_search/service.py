@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp.server import MCPServer
@@ -20,6 +21,7 @@ from knowledge_search.dataset import ACCESS_GROUPS
 from knowledge_search.embedding import MiniLM
 from knowledge_search.index import connect
 from knowledge_search.model import ModelError, model_from_environment
+from knowledge_search.rerank import reranker_from_environment
 from knowledge_search.search import Hit, SearchEngine
 from knowledge_search.tracing import flush
 
@@ -93,6 +95,10 @@ def create_app(
                 return JSONResponse({"detail": "Unknown token"}, status_code=401)
         return await call_next(request)
 
+    @app.exception_handler(httpx.HTTPError)
+    def reranker_failed(request: Request, error: httpx.HTTPError) -> JSONResponse:
+        return JSONResponse({"detail": "The reranker did not reply."}, status_code=502)
+
     def caller_groups(authorization: Annotated[str | None, Header()] = None) -> Sequence[str]:
         groups = groups_for(authorization, tokens)
         if groups is None:
@@ -124,6 +130,7 @@ def create_app(
 
 def app_from_environment() -> FastAPI:
     pool = connect(os.environ["DATABASE_URL"])
-    engine = SearchEngine(pool, MiniLM(Path(os.environ.get("DATA", "data")) / "models"))
+    embedder = MiniLM(Path(os.environ.get("DATA", "data")) / "models")
+    engine = SearchEngine(pool, embedder, reranker=reranker_from_environment())
     answerer = Answerer(engine, model_from_environment()) if os.environ.get("CHAT_MODEL") else None
     return create_app(engine, read_tokens(os.environ["API_TOKENS"]), answerer, pool.close)
