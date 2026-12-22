@@ -5,8 +5,8 @@ from knowledge_search.search import SearchEngine, merge
 
 
 @pytest.fixture
-def engine(connection, embedder):
-    return SearchEngine(connection, embedder)
+def engine(pool, embedder):
+    return SearchEngine(pool, embedder)
 
 
 def test_keyword_search_matches_word_forms_and_identifiers(engine):

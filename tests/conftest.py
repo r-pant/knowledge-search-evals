@@ -40,14 +40,21 @@ def embedder():
 
 
 @pytest.fixture
-def connection(embedder):
+def pool(embedder):
     """A small index in the test database, which is emptied first."""
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         if os.environ.get("CI"):
             pytest.fail("TEST_DATABASE_URL must be set in CI")
         pytest.skip("TEST_DATABASE_URL is not set")
-    with connect(url) as connection:
-        connection.execute("TRUNCATE documents CASCADE")
-        build_index(connection, DOCUMENTS, embedder)
+    with connect(url) as pool:
+        with pool.connection() as connection:
+            connection.execute("TRUNCATE documents CASCADE")
+            build_index(connection, DOCUMENTS, embedder)
+        yield pool
+
+
+@pytest.fixture
+def connection(pool):
+    with pool.connection() as connection:
         yield connection

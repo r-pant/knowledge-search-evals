@@ -9,15 +9,16 @@ GROUPS = {document.id: document.access_group for document in DOCUMENTS}
 QUESTIONS = [Question("q1", "basic", "login outage", frozenset({"outage"}))]
 
 
-def test_a_healthy_index_passes(connection, embedder):
-    verdict = check(SearchEngine(connection, embedder), QUESTIONS, GROUPS, baseline=1.0)
+def test_a_healthy_index_passes(pool, embedder):
+    verdict = check(SearchEngine(pool, embedder), QUESTIONS, GROUPS, baseline=1.0)
     assert verdict.passed
     assert "passed" in str(verdict)
 
 
-def test_a_document_indexed_under_the_wrong_group_is_a_leak(connection, embedder):
-    connection.execute("UPDATE documents SET access_group = 'staff' WHERE id = 'breach'")
-    verdict = check(SearchEngine(connection, embedder), QUESTIONS, GROUPS, baseline=1.0)
+def test_a_document_indexed_under_the_wrong_group_is_a_leak(pool, embedder):
+    with pool.connection() as connection:
+        connection.execute("UPDATE documents SET access_group = 'staff' WHERE id = 'breach'")
+    verdict = check(SearchEngine(pool, embedder), QUESTIONS, GROUPS, baseline=1.0)
     assert not verdict.passed
     assert "q1: staff was shown breach (restricted)" in str(verdict)
 

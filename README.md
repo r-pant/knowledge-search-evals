@@ -1,6 +1,6 @@
 # Knowledge search with an evaluation gate
 
-Staff often have to search wikis, tickets and code history separately before they can answer one question. This project is building one search over all three, which shows its sources, declines when it cannot answer, and blocks changes that make it worse.
+Staff often have to search wikis, tickets and code history separately before they can answer one question. This service searches all three at once. It answers with sources, declines when it cannot answer, and blocks changes that make it worse.
 
 > An independent project built from scratch on public or synthetic data. It is not the system I built professionally.
 
@@ -32,22 +32,57 @@ It is still weakest on questions that avoid the document's own words (semantic),
 - **MRR@10** is higher when the first relevant document appears nearer the top. The maximum is 1.
 - The balance between keyword and meaning was chosen on the tuning half only, so the held-out half is the fairer test.
 
-## Run it
+## How it works
 
-You need [uv](https://docs.astral.sh/uv/), Git 2.35 or newer, and Docker. Search needs no API key.
-
-```bash
-docker compose up --detach --wait           # starts PostgreSQL
-uv run knowledge-search download            # about 450 MB on disk
-uv run knowledge-search index --small       # 2,000 documents, a few minutes
-uv run knowledge-search search "multipart upload limit" --groups staff engineering
+```mermaid
+flowchart LR
+    people[People and apps] -->|HTTP| access
+    agents[Other agents] -->|MCP| access
+    access[Access groups<br>from the caller's token] --> search
+    subgraph answer[Answer workflow]
+        search[Search] --> judge{Enough<br>to answer?}
+        judge -->|no, first time| search
+        judge -->|yes| write[Write claims<br>with sources]
+        write --> check{Every claim<br>supported?}
+    end
+    search <--> database[(PostgreSQL<br>keywords and vectors)]
+    judge -->|no, second time| decline[Decline]
+    check -->|no| decline
+    check -->|yes| reply[Answer with sources]
 ```
 
-To reproduce the results table, index all the documents. That takes about an hour on 4 CPU cores, and continues where it left off if interrupted.
+Calls to the search endpoint and the MCP tool stop after the search and return the documents.
+
+## Run it
+
+You need Docker. Search needs no API key.
 
 ```bash
-uv run knowledge-search index
-uv run knowledge-search evaluate
+docker compose up --wait
+```
+
+The first start downloads the data and indexes 2,000 documents, which takes several minutes. Then search as a demo user:
+
+```bash
+curl http://localhost:8000/search \
+  -H "Authorization: Bearer demo-engineer" -H "Content-Type: application/json" \
+  -d '{"query": "multipart upload limit", "limit": 3}'
+```
+
+- **API description:** http://localhost:8000/docs
+- **MCP:** connect an agent to `http://localhost:8000/mcp/` with the same `Authorization` header. It gets one tool, `search_knowledge`.
+- **Written answers:** set `CHAT_MODEL` and `OPENAI_API_KEY` before starting, then post `{"question": "..."}` to `/ask`. For another service, also set `OPENAI_BASE_URL`.
+- **Users:** `API_TOKENS` maps each token to its access groups. The demo tokens in `compose.yml` are public, so replace them before anyone else can reach the service.
+
+### Reproduce the results
+
+You need [uv](https://docs.astral.sh/uv/) and Git 2.35 or newer.
+
+```bash
+docker compose up --detach --wait database
+uv run knowledge-search download
+uv run knowledge-search index        # all documents, about an hour on 4 CPU cores
+uv run knowledge-search evaluate     # prints the table above
 ```
 
 The database tests are skipped unless `TEST_DATABASE_URL` names a database they may empty:
@@ -77,11 +112,6 @@ A question goes through four steps, built as a LangGraph graph:
 
 If the second search is not enough, or any claim fails the check, the service declines instead of guessing.
 
-```bash
-export CHAT_MODEL=...  OPENAI_API_KEY=...   # any OpenAI-compatible service; set OPENAI_BASE_URL for others
-uv run knowledge-search ask "What is the default multipart upload limit?" --groups staff engineering
-```
-
 ### Measure the answers
 
 Install the extra packages with `uv sync --extra evaluation`, then run `uv run knowledge-search evaluate-answers`. A model compares each answer with the benchmark's reference facts. [Ragas](https://docs.ragas.io) scores how well the sources support it. Twenty questions with no answer in the data test whether the service declines.
@@ -107,6 +137,7 @@ The download is pinned to one revision. The data is not copied here, because its
 - **Filter access inside the search query.** Text a user may not see never leaves the database, and never reaches a model.
 - **Compare every vector.** An approximate index would be faster with millions of passages, but can miss results when an access filter removes most of them.
 - **Merge by rank.** Keyword scores and vector distances are not on the same scale, so only positions in each list are used.
+- **Take groups from the token, never the request.** A caller, or an agent that has been tricked, cannot ask for more access.
 - **Index only what a reader would see.** The files also carry generator metadata, such as a flag for noise documents, which a real system would not have.
 
 ## Limits
@@ -117,6 +148,7 @@ The download is pinned to one revision. The data is not copied here, because its
 - A combined search over all documents takes about 0.9 seconds on 4 CPU cores, mostly spent comparing vectors.
 - BM25 counts words over the whole collection, so a word's weight is influenced by documents a user cannot see. The documents themselves are never shown.
 - The written answers have no published scores yet. That needs a model key and a full run.
+- Fixed tokens keep the demo simple. A real deployment should take groups from the company's sign-in system.
 
 ## Licence
 

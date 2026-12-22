@@ -1,3 +1,8 @@
+x-app: &app
+  build: .
+  image: knowledge-search
+  volumes: ["data:/app/data"]
+
 services:
   database:
     image: pgvector/pgvector:1.0.0-pg18
@@ -12,5 +17,37 @@ services:
       timeout: 3s
       retries: 30
 
+  # Downloads the data and indexes 2,000 documents. Later starts skip work already done.
+  setup:
+    <<: *app
+    command: sh -c "knowledge-search download && knowledge-search index --small"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@database:5432/knowledge
+    depends_on:
+      database: {condition: service_healthy}
+
+  service:
+    <<: *app
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@database:5432/knowledge
+      # Demo tokens. Replace them before anyone else can reach the service.
+      API_TOKENS: >-
+        ${API_TOKENS:-{"demo-engineer": ["staff", "engineering"], "demo-support": ["staff", "support"]}}
+      CHAT_MODEL:
+      OPENAI_API_KEY:
+      OPENAI_BASE_URL:
+      LANGFUSE_PUBLIC_KEY:
+      LANGFUSE_SECRET_KEY:
+      LANGFUSE_BASE_URL:
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
 volumes:
   database:
+  data:
