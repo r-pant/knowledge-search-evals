@@ -33,6 +33,7 @@ from knowledge_search.evaluate import LIMIT, Result, evaluate, summarize
 from knowledge_search.gate import check, measure, read_baseline, write_baseline
 from knowledge_search.index import build_index, connect
 from knowledge_search.model import model_from_environment
+from knowledge_search.rerank import reranker_from_environment
 from knowledge_search.search import SearchEngine
 from knowledge_search.tracing import flush
 
@@ -159,7 +160,8 @@ def main() -> None:
                 build_index(connection, documents, embedder, show_progress)
             return
 
-        engine = SearchEngine(pool, embedder)
+        reranker = reranker_from_environment()
+        engine = SearchEngine(pool, embedder, reranker=reranker)
         if args.command == "search":
             for number, hit in enumerate(engine.search(args.query, args.groups), start=1):
                 print(f"{number}. [{hit.source}] {hit.title}\n   {hit.passage[:200]!r}\n")
@@ -195,12 +197,15 @@ def main() -> None:
             raise SystemExit(0 if verdict.passed else 1)
 
         print(f"{count:,} documents indexed\n")
-        methods = {}
-        for name, method in {
+        searches = {
             "Keyword": engine.by_keyword,
             "Meaning": engine.by_meaning,
             "Combined": engine.combined,
-        }.items():
+        }
+        if reranker:
+            searches["Reranked"] = engine.reranked
+        methods = {}
+        for name, method in searches.items():
             started = time.perf_counter()
             methods[name] = evaluate(
                 questions, lambda query, limit, m=method: m(query, ACCESS_GROUPS, limit)

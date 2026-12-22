@@ -32,6 +32,24 @@ It is still weakest on questions that avoid the document's own words (semantic),
 - **MRR@10** is higher when the first relevant document appears nearer the top. The maximum is 1.
 - The balance between keyword and meaning was chosen on the tuning half only, so the held-out half is the fairer test.
 
+### Optional reranking
+
+A reranker reads the question and each passage together, then reorders the 20 best documents. It is off by default, because the models that clearly help are slow without a GPU.
+
+| Reranker | Recall@10 | Held-out half | MRR@10 | Added time per question |
+| --- | ---: | ---: | ---: | ---: |
+| None (default) | 81.5% | 76.4% | 0.714 | |
+| TinyBERT-L-2 | 81.4% | 76.1% | 0.687 | under 0.5 s |
+| MiniLM-L-6 | 83.5% | 78.6% | 0.745 | 1.4 s |
+| **BGE reranker v2-m3** | 84.4% | 79.1% | 0.773 | 7.7 s |
+| Qwen3-Reranker-0.6B | 84.3% | 78.7% | 0.787 | 13 s |
+
+- **Why BGE:** it scores about the same as Qwen in less time. Compared with no reranking, its held-out recall is 2.7 points higher, with a 95% interval of 0.4 to 5.9 points.
+- **Speed:** times were measured on 4 CPU cores, and depend on the software that runs the model. Speed on a GPU was not measured.
+- **Settings:** each model's settings were chosen on the tuning half. MiniLM and Qwen did no better there with the top 50 documents than with the top 20.
+
+To turn it on, run the model on a server with a `/v1/rerank` endpoint, such as [vLLM](https://docs.vllm.ai) or [llama.cpp](https://github.com/ggml-org/llama.cpp), and set `RERANKER_URL` to its address. `RERANKER_MODEL` defaults to `BAAI/bge-reranker-v2-m3`. The `evaluate` command then adds a "Reranked" column.
+
 ## How it works
 
 ```mermaid
