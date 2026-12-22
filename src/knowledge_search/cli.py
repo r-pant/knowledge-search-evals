@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from knowledge_search.answer import Answerer
 from knowledge_search.dataset import (
     ACCESS_GROUPS,
     download,
@@ -18,6 +19,7 @@ from knowledge_search.embedding import MiniLM, download_model
 from knowledge_search.evaluate import LIMIT, Result, evaluate, summarize
 from knowledge_search.gate import check, measure, read_baseline, write_baseline
 from knowledge_search.index import build_index, connect
+from knowledge_search.model import model_from_environment
 from knowledge_search.search import SearchEngine
 
 DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/knowledge"
@@ -69,6 +71,9 @@ def main() -> None:
     search = commands.add_parser("search", help="search the indexed documents")
     search.add_argument("query")
     search.add_argument("--groups", nargs="+", choices=ACCESS_GROUPS, default=["staff"])
+    ask = commands.add_parser("ask", help="answer a question, with sources")
+    ask.add_argument("question")
+    ask.add_argument("--groups", nargs="+", choices=ACCESS_GROUPS, default=["staff"])
     commands.add_parser("evaluate", help="compare search methods on the test questions")
     gate = commands.add_parser("gate", help="fail if search got worse or leaked a document")
     gate.add_argument("--baseline", type=Path, default=Path("gate.json"))
@@ -98,6 +103,13 @@ def main() -> None:
             return
 
         [(count,)] = connection.execute("SELECT count(*) FROM documents").fetchall()
+        if args.command == "ask":
+            answer = Answerer(engine, model_from_environment()).answer(args.question, args.groups)
+            print(answer.text)
+            for number, hit in enumerate(answer.sources, start=1):
+                print(f"[{number}] {hit.title} ({hit.source})")
+            return
+
         questions = load_questions(dataset)
         if args.command == "gate":
             # The groups come from the source files, so a wrong group in the index is caught too.
